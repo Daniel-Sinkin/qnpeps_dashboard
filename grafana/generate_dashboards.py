@@ -218,7 +218,7 @@ def navigation_links(active_uid: str) -> list[dict[str, Any]]:
             "title": title,
             "tooltip": "",
             "type": "link",
-            "url": f"../../d/{uid}/{uid}",
+            "url": f"../{uid}/{uid}",
         }
         for title, uid in destinations
         if uid != active_uid

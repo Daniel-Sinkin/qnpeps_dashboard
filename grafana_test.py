@@ -47,6 +47,13 @@ class GrafanaProvisioningTests(unittest.TestCase):
             self.assertEqual(run["name"], "run")
             self.assertIn("ORDER BY display_order", run["query"])
             self.assertFalse(run["multi"])
+            self.assertTrue(
+                all(
+                    link["url"].startswith("../run-")
+                    and not link["url"].startswith("../../")
+                    for link in dashboard["links"]
+                )
+            )
             self.assertLessEqual(
                 max(
                     panel["gridPos"]["y"] + panel["gridPos"]["h"]
