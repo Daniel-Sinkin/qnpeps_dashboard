@@ -156,10 +156,11 @@ python3 public_demo.py
 ```
 
 `public_demo.py` has no third-party dependencies. It sends three experiments
-in parallel through the public HTTPS endpoint, updates each experiment every
-five seconds, and finishes after ten minutes. It uses only one-way JSON POST
-requests and does not transfer sample or checkpoint files. `--duration` and
-`--interval` can shorten a local test when needed.
+in parallel through the public HTTPS endpoint, updates progress every five
+seconds, sends checkpoint metadata every two seconds, and finishes after ten
+minutes. It uses only one-way JSON POST requests and does not transfer sample
+or checkpoint files. `--duration`, `--interval`, and `--checkpoint-interval`
+can adjust the demo cadence when needed.
 
 `demo_producer.py` remains the protocol-v2 WebSocket simulator used by the
 automated integration tests.

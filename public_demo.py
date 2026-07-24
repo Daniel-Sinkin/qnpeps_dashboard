@@ -20,6 +20,7 @@ from urllib.request import Request, urlopen
 
 DEFAULT_DURATION_SECONDS = 10 * 60
 DEFAULT_INTERVAL_SECONDS = 5.0
+DEFAULT_CHECKPOINT_INTERVAL_SECONDS = 2.0
 PRINT_LOCK = threading.Lock()
 PRESETS = [
     {
@@ -236,6 +237,7 @@ def run_experiment(
     start_at: float,
     duration: float,
     interval: float,
+    checkpoint_interval: float,
     timeout: float,
 ) -> str:
     run_id = f"{session}-{index + 1}-{preset['slug']}"
@@ -279,8 +281,33 @@ def run_experiment(
     log(f"[demo] started {run_id}")
 
     report_interval = max(1, iterations // 10)
-    for iteration in range(1, iterations + 1):
-        wait_until(start_at + (iteration - 1) * interval)
+    incident_iteration = math.ceil(iterations * 0.43)
+    next_iteration = 1
+    next_checkpoint = 1
+    end_at = start_at + duration
+    while next_iteration <= iterations or (
+        start_at + next_checkpoint * checkpoint_interval <= end_at
+    ):
+        progress_at = (
+            start_at + (next_iteration - 1) * interval
+            if next_iteration <= iterations
+            else math.inf
+        )
+        checkpoint_at = start_at + next_checkpoint * checkpoint_interval
+        if checkpoint_at < progress_at and checkpoint_at <= end_at:
+            wait_until(checkpoint_at)
+            sender.send(
+                "checkpoint.saved",
+                {"note": "Synthetic checkpoint metadata only"},
+                component="checkpoint",
+                iteration=max(1, next_iteration - 1),
+                allocation_id=allocation_id,
+            )
+            next_checkpoint += 1
+            continue
+
+        iteration = next_iteration
+        wait_until(progress_at)
         sender.send(
             "progress.sample",
             progress_values(
@@ -292,7 +319,8 @@ def run_experiment(
             iteration=iteration,
             allocation_id=allocation_id,
         )
-        if iteration % max(1, iterations // 6) == 0:
+        next_iteration += 1
+        if checkpoint_at == progress_at and checkpoint_at <= end_at:
             sender.send(
                 "checkpoint.saved",
                 {"note": "Synthetic checkpoint metadata only"},
@@ -300,7 +328,8 @@ def run_experiment(
                 iteration=iteration,
                 allocation_id=allocation_id,
             )
-        if iteration == math.ceil(iterations * 0.43):
+            next_checkpoint += 1
+        if iteration == incident_iteration:
             sender.send(
                 "incident.recorded",
                 {
@@ -316,7 +345,7 @@ def run_experiment(
         if iteration == 1 or iteration % report_interval == 0:
             log(f"[demo] {run_id} iteration {iteration}/{iterations}")
 
-    wait_until(start_at + duration)
+    wait_until(end_at)
     sender.send(
         "allocation.finished",
         {
@@ -359,7 +388,13 @@ def parser() -> argparse.ArgumentParser:
         "--interval",
         type=float,
         default=DEFAULT_INTERVAL_SECONDS,
-        help="seconds between updates from each experiment (default: 5)",
+        help="seconds between progress updates from each experiment (default: 5)",
+    )
+    argument_parser.add_argument(
+        "--checkpoint-interval",
+        type=float,
+        default=DEFAULT_CHECKPOINT_INTERVAL_SECONDS,
+        help="seconds between checkpoint updates from each experiment (default: 2)",
     )
     argument_parser.add_argument(
         "--session",
@@ -392,6 +427,8 @@ def main() -> None:
         argument_parser.error("--duration must be positive")
     if args.interval <= 0:
         argument_parser.error("--interval must be positive")
+    if args.checkpoint_interval <= 0:
+        argument_parser.error("--checkpoint-interval must be positive")
     if args.timeout <= 0:
         argument_parser.error("--timeout must be positive")
 
@@ -410,7 +447,8 @@ def main() -> None:
     log(f"[demo] endpoint {endpoint}")
     log(
         f"[demo] starting three parallel experiments for "
-        f"{args.duration:.0f} seconds"
+        f"{args.duration:.0f} seconds; progress every {args.interval:g} seconds "
+        f"and checkpoints every {args.checkpoint_interval:g} seconds"
     )
 
     failures: list[str] = []
@@ -426,6 +464,7 @@ def main() -> None:
                 start_at=start_at,
                 duration=args.duration,
                 interval=args.interval,
+                checkpoint_interval=args.checkpoint_interval,
                 timeout=args.timeout,
             )
             for index, preset in enumerate(PRESETS)
