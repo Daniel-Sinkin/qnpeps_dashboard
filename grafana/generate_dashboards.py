@@ -218,7 +218,7 @@ def navigation_links(active_uid: str) -> list[dict[str, Any]]:
             "title": title,
             "tooltip": "",
             "type": "link",
-            "url": f"/d/{uid}/{uid}",
+            "url": f"../../d/{uid}/{uid}",
         }
         for title, uid in destinations
         if uid != active_uid
@@ -241,7 +241,7 @@ def dashboard(
         "links": navigation_links(uid),
         "liveNow": True,
         "panels": panels,
-        "refresh": "1s",
+        "refresh": "5s",
         "schemaVersion": 41,
         "tags": ["hpc", "observability"],
         "templating": {"list": [run_variable(), *(variables or [])]},
@@ -564,7 +564,7 @@ def data_dashboard() -> dict:
         title="Run command",
         method="POST",
         url=(
-            "/broker/api/v1/control/runs/${run}/commands/"
+            "../../broker/api/v1/control/runs/${run}/commands/"
             '${__data.fields["Command"]}'
         ),
         confirmation="Send this bounded command to the selected experiment?",
@@ -573,7 +573,7 @@ def data_dashboard() -> dict:
         title="Request artifact",
         method="POST",
         url=(
-            "/broker/api/v1/control/runs/${run}/artifacts/"
+            "../../broker/api/v1/control/runs/${run}/artifacts/"
             '${__data.fields["Artifact ID"]}'
         ),
         confirmation="Request this artifact from the selected experiment?",
@@ -668,7 +668,7 @@ ORDER BY received_at DESC
                                 "targetBlank": True,
                                 "title": "Download",
                                 "url": (
-                                    "/broker/api/v2/artifacts/${run}/"
+                                    "../../broker/api/v2/artifacts/${run}/"
                                     '${__data.fields["Cache ID"]}'
                                 ),
                             }

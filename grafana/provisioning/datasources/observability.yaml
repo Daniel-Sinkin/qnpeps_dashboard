@@ -7,14 +7,14 @@ datasources:
     uid: observability-postgres
     type: postgres
     access: proxy
-    url: 127.0.0.1:5432
+    url: 127.0.0.1:${OBSERVABILITY_POSTGRES_PORT}
     user: observability_reader
     secureJsonData:
-      password: $OBSERVABILITY_GRAFANA_DB_PASSWORD
+      password: ${OBSERVABILITY_GRAFANA_DB_PASSWORD}
     jsonData:
       database: observability
       sslmode: disable
-      postgresVersion: 1600
+      postgresVersion: 1700
       timescaledb: false
       maxOpenConns: 5
       maxIdleConns: 2

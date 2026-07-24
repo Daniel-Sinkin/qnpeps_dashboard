@@ -17,7 +17,7 @@
       "title": "Overview",
       "tooltip": "",
       "type": "link",
-      "url": "/d/run-overview/run-overview"
+      "url": "../../d/run-overview/run-overview"
     },
     {
       "asDropdown": false,
@@ -29,7 +29,7 @@
       "title": "Logs",
       "tooltip": "",
       "type": "link",
-      "url": "/d/run-logs/run-logs"
+      "url": "../../d/run-logs/run-logs"
     },
     {
       "asDropdown": false,
@@ -41,7 +41,7 @@
       "title": "Run description",
       "tooltip": "",
       "type": "link",
-      "url": "/d/run-description/run-description"
+      "url": "../../d/run-description/run-description"
     }
   ],
   "liveNow": true,
@@ -95,7 +95,7 @@
                       "headers": [],
                       "method": "POST",
                       "queryParams": [],
-                      "url": "/broker/api/v1/control/runs/${run}/commands/${__data.fields[\"Command\"]}"
+                      "url": "../../broker/api/v1/control/runs/${run}/commands/${__data.fields[\"Command\"]}"
                     },
                     "oneClick": true,
                     "title": "Run command",
@@ -194,7 +194,7 @@
                       "headers": [],
                       "method": "POST",
                       "queryParams": [],
-                      "url": "/broker/api/v1/control/runs/${run}/artifacts/${__data.fields[\"Artifact ID\"]}"
+                      "url": "../../broker/api/v1/control/runs/${run}/artifacts/${__data.fields[\"Artifact ID\"]}"
                     },
                     "oneClick": true,
                     "title": "Request artifact",
@@ -287,7 +287,7 @@
                   {
                     "targetBlank": true,
                     "title": "Download",
-                    "url": "/broker/api/v2/artifacts/${run}/${__data.fields[\"Cache ID\"]}"
+                    "url": "../../broker/api/v2/artifacts/${run}/${__data.fields[\"Cache ID\"]}"
                   }
                 ]
               },
@@ -421,7 +421,7 @@
       "type": "table"
     }
   ],
-  "refresh": "1s",
+  "refresh": "5s",
   "schemaVersion": 41,
   "tags": [
     "hpc",

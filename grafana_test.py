@@ -42,7 +42,7 @@ class GrafanaProvisioningTests(unittest.TestCase):
                 json.loads(path.read_text(encoding="utf-8")),
                 dashboard,
             )
-            self.assertEqual(dashboard["refresh"], "1s")
+            self.assertEqual(dashboard["refresh"], "5s")
             run = dashboard["templating"]["list"][0]
             self.assertEqual(run["name"], "run")
             self.assertIn("ORDER BY display_order", run["query"])
@@ -74,9 +74,15 @@ class GrafanaProvisioningTests(unittest.TestCase):
     def test_data_dashboard_actions_are_bounded_broker_calls(self) -> None:
         dashboard = data_dashboard()
         encoded = json.dumps(dashboard)
-        self.assertIn("/broker/api/v1/control/runs/${run}/commands/", encoded)
-        self.assertIn("/broker/api/v1/control/runs/${run}/artifacts/", encoded)
-        self.assertIn("/broker/api/v2/artifacts/${run}/", encoded)
+        self.assertIn(
+            "../../broker/api/v1/control/runs/${run}/commands/",
+            encoded,
+        )
+        self.assertIn(
+            "../../broker/api/v1/control/runs/${run}/artifacts/",
+            encoded,
+        )
+        self.assertIn("../../broker/api/v2/artifacts/${run}/", encoded)
         self.assertNotIn("shell", encoded.lower())
         self.assertNotIn("cancel", encoded.lower())
         self.assertNotIn("restart", encoded.lower())
@@ -89,7 +95,8 @@ class GrafanaProvisioningTests(unittest.TestCase):
             / "observability.yaml"
         ).read_text(encoding="utf-8")
         self.assertIn("user: observability_reader", datasource)
-        self.assertIn("$OBSERVABILITY_GRAFANA_DB_PASSWORD", datasource)
+        self.assertIn("${OBSERVABILITY_GRAFANA_DB_PASSWORD}", datasource)
+        self.assertIn("${OBSERVABILITY_POSTGRES_PORT}", datasource)
         self.assertIn("maxOpenConns: 5", datasource)
         self.assertNotIn("observability_writer", datasource)
 

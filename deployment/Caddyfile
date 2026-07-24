@@ -1,0 +1,38 @@
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+http://:{$RUN_OBSERVATORY_PROXY_PORT} {
+	bind 127.0.0.1
+
+	encode gzip
+
+	@broker path /broker /broker/*
+	handle @broker {
+		uri strip_prefix /broker
+		reverse_proxy 127.0.0.1:{$RUN_OBSERVATORY_BROKER_PORT} {
+			header_up X-Observability-User grafana
+		}
+	}
+
+	@provider path /api/v1/events /api/v2/experiments/*
+	handle @provider {
+		reverse_proxy 127.0.0.1:{$RUN_OBSERVATORY_BROKER_PORT}
+	}
+
+	@health path /healthz
+	handle @health {
+		reverse_proxy 127.0.0.1:{$RUN_OBSERVATORY_BROKER_PORT}
+	}
+
+	@jupyter header X-Forwarded-Prefix *
+	handle @jupyter {
+		reverse_proxy 127.0.0.1:{$RUN_OBSERVATORY_JUPYTER_GRAFANA_PORT}
+	}
+
+	handle {
+		reverse_proxy 127.0.0.1:{$RUN_OBSERVATORY_GRAFANA_PORT}
+	}
+}
