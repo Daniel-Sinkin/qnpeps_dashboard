@@ -181,7 +181,7 @@ start_broker() {
         --bind 127.0.0.1 \
         --port "$BROKER_PORT" \
         --cache-root "$DATA_ROOT/artifacts" \
-        --max-runs 4 \
+        --max-runs 64 \
         --max-artifact-mib 64 \
         >>"$BROKER_LOG" 2>&1 &
     broker_pid=$!

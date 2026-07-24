@@ -2,7 +2,8 @@
 
 This repository deploys a small Grafana dashboard for large, multi-day HCP
 end-to-end experiments. It is designed for one JupyterJSC allocation with one
-vCPU, at least 2 GiB RAM, and at most four concurrent or retained runs.
+vCPU, at least 2 GiB RAM, and a small number of concurrent runs. The broker
+retains up to 64 run records so sequential experiments remain visible.
 
 Grafana refreshes every five seconds. PostgreSQL stores the append-only event
 journal and current run snapshots. A Python broker owns provider WebSockets,
@@ -144,18 +145,24 @@ protocol and evidence boundary.
 
 ## Demo
 
-```sh
-set -a
-source .runtime/dashboard.env
-set +a
+To generate visible activity from another computer, copy the current public
+URL and ingest token from the dashboard host. On that other computer, clone or
+update this repository and run:
 
-.venv/bin/python demo_producer.py \
-  --url "$(cat .runtime/public-url)" \
-  --runs 1 \
-  --iterations 20 \
-  --interval 0.15 \
-  --linger 0
+```sh
+export DASHBOARD_URL='https://CURRENT-HOST.trycloudflare.com'
+export DASHBOARD_TOKEN='COPIED_INGEST_TOKEN'
+python3 public_demo.py
 ```
+
+`public_demo.py` has no third-party dependencies. It sends three experiments
+in parallel through the public HTTPS endpoint, updates each experiment every
+five seconds, and finishes after ten minutes. It uses only one-way JSON POST
+requests and does not transfer sample or checkpoint files. `--duration` and
+`--interval` can shorten a local test when needed.
+
+`demo_producer.py` remains the protocol-v2 WebSocket simulator used by the
+automated integration tests.
 
 ## Tests
 
