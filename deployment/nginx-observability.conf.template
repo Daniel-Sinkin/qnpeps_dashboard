@@ -1,0 +1,67 @@
+map $http_upgrade $observability_connection_upgrade {
+    default upgrade;
+    '' close;
+}
+
+server {
+    listen 80;
+    server_name DASHBOARD_HOSTNAME;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl http2;
+    server_name DASHBOARD_HOSTNAME;
+
+    ssl_certificate /etc/letsencrypt/live/DASHBOARD_HOSTNAME/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/DASHBOARD_HOSTNAME/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    auth_basic "Run observatory";
+    auth_basic_user_file /etc/nginx/observability.htpasswd;
+
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-WEBAUTH-USER $remote_user;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $observability_connection_upgrade;
+    }
+
+    location /broker/ {
+        proxy_pass http://127.0.0.1:8765/;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Observability-User $remote_user;
+        proxy_read_timeout 3600s;
+    }
+
+    location = /api/v1/events {
+        auth_basic off;
+        proxy_pass http://127.0.0.1:8765/api/v1/events;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+        client_max_body_size 256k;
+    }
+
+    location ^~ /api/v2/experiments/ {
+        auth_basic off;
+        proxy_pass http://127.0.0.1:8765;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $observability_connection_upgrade;
+        proxy_read_timeout 86400s;
+        proxy_send_timeout 86400s;
+        client_max_body_size 300m;
+    }
+}

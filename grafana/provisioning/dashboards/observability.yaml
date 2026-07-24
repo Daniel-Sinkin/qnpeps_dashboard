@@ -1,0 +1,13 @@
+apiVersion: 1
+
+providers:
+  - name: Run observatory
+    orgId: 1
+    folder: Run observatory
+    folderUid: run-observatory
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 30
+    options:
+      path: /etc/grafana/dashboards/run-observatory

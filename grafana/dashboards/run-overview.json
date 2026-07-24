@@ -1,0 +1,474 @@
+{
+  "annotations": {
+    "list": []
+  },
+  "editable": false,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [
+    {
+      "asDropdown": false,
+      "icon": "dashboard",
+      "includeVars": true,
+      "keepTime": true,
+      "tags": [],
+      "targetBlank": false,
+      "title": "Logs",
+      "tooltip": "",
+      "type": "link",
+      "url": "/d/run-logs/run-logs"
+    },
+    {
+      "asDropdown": false,
+      "icon": "dashboard",
+      "includeVars": true,
+      "keepTime": true,
+      "tags": [],
+      "targetBlank": false,
+      "title": "Run description",
+      "tooltip": "",
+      "type": "link",
+      "url": "/d/run-description/run-description"
+    },
+    {
+      "asDropdown": false,
+      "icon": "dashboard",
+      "includeVars": true,
+      "keepTime": true,
+      "tags": [],
+      "targetBlank": false,
+      "title": "Data",
+      "tooltip": "",
+      "type": "link",
+      "url": "/d/run-data/run-data"
+    }
+  ],
+  "liveNow": true,
+  "panels": [
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "observability-postgres"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisBorderShow": false,
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "",
+            "axisPlacement": "auto",
+            "barAlignment": 0,
+            "drawStyle": "line",
+            "fillOpacity": 4,
+            "gradientMode": "none",
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "insertNulls": false,
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "pointSize": 3,
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Energy"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "#F2495C",
+                  "mode": "fixed"
+                }
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 2
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Moving average"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "#FF9830",
+                  "mode": "fixed"
+                }
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 2
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "dash": [
+                    6,
+                    4
+                  ],
+                  "fill": "dash"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "__scale floor"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "transparent",
+                  "mode": "fixed"
+                }
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 0
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "custom.hideFrom",
+                "value": {
+                  "legend": true,
+                  "tooltip": true,
+                  "viz": false
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 11,
+        "w": 16,
+        "x": 0,
+        "y": 0
+      },
+      "id": 1,
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "min",
+            "max"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "hideZeros": false,
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "pluginVersion": "12.4.0",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "observability-postgres"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "WITH samples AS (\n    SELECT\n        event_time,\n        sequence,\n        energy,\n        energy_moving_average,\n        first_value(energy) OVER (ORDER BY sequence) AS first_energy,\n        min(energy) OVER (\n            ORDER BY sequence\n            ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW\n        ) AS running_min\n    FROM observability.progress_samples\n    WHERE run_uuid = '$run'::uuid\n      AND energy IS NOT NULL\n      AND $__timeFilter(event_time)\n), scaled AS (\n    SELECT\n        *,\n        greatest(abs(first_energy) * 0.002, 0.000000001) AS scale_step\n    FROM samples\n)\nSELECT\n    event_time AS \"time\",\n    energy AS \"Energy\",\n    energy_moving_average AS \"Moving average\",\n    floor(running_min / scale_step) * scale_step - scale_step AS \"__scale floor\"\nFROM scaled\nORDER BY sequence",
+          "refId": "A"
+        }
+      ],
+      "title": "Energy",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "observability-postgres"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisBorderShow": false,
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "",
+            "axisPlacement": "auto",
+            "barAlignment": 0,
+            "drawStyle": "line",
+            "fillOpacity": 4,
+            "gradientMode": "none",
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "insertNulls": false,
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "pointSize": 3,
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "min": 0,
+          "max": 100
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "ESS"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "#73BF69",
+                  "mode": "fixed"
+                }
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 2
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 11,
+        "w": 16,
+        "x": 0,
+        "y": 11
+      },
+      "id": 2,
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "min",
+            "max"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "hideZeros": false,
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "pluginVersion": "12.4.0",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "observability-postgres"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT\n    event_time AS \"time\",\n    ess_percent AS \"ESS\"\nFROM observability.progress_samples\nWHERE run_uuid = '$run'::uuid\n  AND ess_percent IS NOT NULL\n  AND $__timeFilter(event_time)\nORDER BY sequence",
+          "refId": "A"
+        }
+      ],
+      "title": "Effective sample size",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "observability-postgres"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "filterable": false,
+            "inspect": false
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Metric"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 130
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Value"
+            },
+            "properties": [
+              {
+                "id": "custom.wrapText",
+                "value": true
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 22,
+        "w": 8,
+        "x": 16,
+        "y": 0
+      },
+      "id": 3,
+      "options": {
+        "cellHeight": "sm",
+        "footer": {
+          "countRows": false,
+          "fields": "",
+          "reducer": [
+            "sum"
+          ],
+          "show": false
+        },
+        "showHeader": true,
+        "sortBy": []
+      },
+      "pluginVersion": "12.4.0",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "observability-postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT facts.metric AS \"Metric\", facts.value AS \"Value\"\nFROM observability.current_summary AS summary\nCROSS JOIN LATERAL (\n    VALUES\n        (1, 'Run', summary.run_id),\n        (2, 'Status', summary.status),\n        (3, 'Connected', CASE WHEN summary.connected THEN 'yes' ELSE 'no' END),\n        (\n            4,\n            'Progress',\n            COALESCE(summary.current_iteration::text, '\u2014')\n                || ' / '\n                || COALESCE(summary.expected_iterations::text, '\u2014')\n        ),\n        (5, 'Phase', COALESCE(summary.phase, '\u2014')),\n        (\n            6,\n            'Iteration time',\n            COALESCE(round(summary.iteration_seconds::numeric, 3)::text || ' s', '\u2014')\n        ),\n        (\n            7,\n            'ESS',\n            COALESCE(round(summary.ess_percent::numeric, 2)::text || ' %', '\u2014')\n        ),\n        (\n            8,\n            'Core hours',\n            COALESCE(round(summary.core_hours_spent::numeric, 2)::text, '0')\n                || ' / '\n                || COALESCE(round(summary.core_hour_budget::numeric, 2)::text, '\u2014')\n        ),\n        (\n            9,\n            'GPU delivery',\n            COALESCE(round(summary.gpu_tpp_percent::numeric, 1)::text || ' %', '\u2014')\n        ),\n        (\n            10,\n            'GPU memory',\n            COALESCE(round(summary.gpu_memory_used_gib::numeric, 2)::text, '\u2014')\n                || ' / '\n                || COALESCE(round(summary.gpu_memory_total_gib::numeric, 2)::text, '\u2014')\n                || ' GiB'\n        ),\n        (11, 'Checkpoints', COALESCE(summary.checkpoint_count::text, '0')),\n        (\n            12,\n            'Incidents',\n            'numerical '\n                || COALESCE(summary.numerical_errors::text, '0')\n                || '  crash '\n                || COALESCE(summary.crashes::text, '0')\n                || '  reset '\n                || COALESCE(summary.resets::text, '0')\n                || '  stall '\n                || COALESCE(summary.stalls::text, '0')\n        ),\n        (\n            13,\n            'Last update',\n            COALESCE(to_char(summary.last_update_at, 'YYYY-MM-DD HH24:MI:SS TZ'), '\u2014')\n        )\n) AS facts(sort_order, metric, value)\nWHERE summary.run_uuid = '$run'::uuid\nORDER BY facts.sort_order",
+          "refId": "A"
+        }
+      ],
+      "title": "Run summary",
+      "type": "table"
+    }
+  ],
+  "refresh": "1s",
+  "schemaVersion": 41,
+  "tags": [
+    "hpc",
+    "observability"
+  ],
+  "templating": {
+    "list": [
+      {
+        "current": {},
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "observability-postgres"
+        },
+        "definition": "SELECT\n    title || '  \u00b7  ' || status AS __text,\n    run_uuid::text AS __value\nFROM observability.current_summary\nORDER BY display_order",
+        "hide": 0,
+        "includeAll": false,
+        "label": "Experiment",
+        "multi": false,
+        "name": "run",
+        "options": [],
+        "query": "SELECT\n    title || '  \u00b7  ' || status AS __text,\n    run_uuid::text AS __value\nFROM observability.current_summary\nORDER BY display_order",
+        "refresh": 1,
+        "regex": "",
+        "skipUrlSync": false,
+        "sort": 0,
+        "type": "query"
+      }
+    ]
+  },
+  "time": {
+    "from": "now-30d",
+    "to": "now"
+  },
+  "timepicker": {},
+  "timezone": "browser",
+  "title": "Run overview",
+  "uid": "run-overview",
+  "version": 1,
+  "weekStart": ""
+}

@@ -1,0 +1,6 @@
+/.venv/
+/var/
+__pycache__/
+*.py[cod]
+.coverage
+.pytest_cache/

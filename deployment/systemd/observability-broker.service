@@ -1,0 +1,35 @@
+[Unit]
+Description=HPC experiment observability broker
+After=network-online.target postgresql-16.service
+Wants=network-online.target
+Requires=postgresql-16.service
+
+[Service]
+Type=simple
+User=observability
+Group=observability
+WorkingDirectory=/opt/run-observatory
+EnvironmentFile=/etc/observability/broker.env
+ExecStart=/opt/run-observatory/.venv/bin/python \
+    /opt/run-observatory/app/server.py \
+    --bind 127.0.0.1 \
+    --port 8765 \
+    --cache-root /srv/observability/artifacts
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=30
+UMask=0077
+NoNewPrivileges=true
+PrivateDevices=true
+PrivateTmp=true
+ProtectControlGroups=true
+ProtectHome=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectSystem=strict
+ReadWritePaths=/srv/observability/artifacts
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=multi-user.target
