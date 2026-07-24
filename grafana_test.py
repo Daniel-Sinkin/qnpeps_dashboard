@@ -47,13 +47,11 @@ class GrafanaProvisioningTests(unittest.TestCase):
             self.assertEqual(run["name"], "run")
             self.assertIn("ORDER BY display_order", run["query"])
             self.assertFalse(run["multi"])
-            self.assertTrue(
-                all(
-                    link["url"].startswith("../run-")
-                    and not link["url"].startswith("../../")
-                    for link in dashboard["links"]
-                )
-            )
+            for link in dashboard["links"]:
+                parts = link["url"].split("/")
+                self.assertEqual(parts[:2], ["", "d"])
+                self.assertEqual(len(parts), 4)
+                self.assertEqual(parts[2], parts[3])
             self.assertLessEqual(
                 max(
                     panel["gridPos"]["y"] + panel["gridPos"]["h"]

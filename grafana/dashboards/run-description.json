@@ -17,7 +17,7 @@
       "title": "Overview",
       "tooltip": "",
       "type": "link",
-      "url": "../run-overview/run-overview"
+      "url": "/d/run-overview/run-overview"
     },
     {
       "asDropdown": false,
@@ -29,7 +29,7 @@
       "title": "Logs",
       "tooltip": "",
       "type": "link",
-      "url": "../run-logs/run-logs"
+      "url": "/d/run-logs/run-logs"
     },
     {
       "asDropdown": false,
@@ -41,7 +41,7 @@
       "title": "Data",
       "tooltip": "",
       "type": "link",
-      "url": "../run-data/run-data"
+      "url": "/d/run-data/run-data"
     }
   ],
   "liveNow": true,
