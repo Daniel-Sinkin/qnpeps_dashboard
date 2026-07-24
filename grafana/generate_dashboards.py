@@ -212,7 +212,7 @@ def navigation_links(active_uid: str) -> list[dict[str, Any]]:
             "asDropdown": False,
             "icon": "dashboard",
             "includeVars": True,
-            "keepTime": True,
+            "keepTime": False,
             "tags": [],
             "targetBlank": False,
             "title": title,

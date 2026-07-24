@@ -52,6 +52,7 @@ class GrafanaProvisioningTests(unittest.TestCase):
                 self.assertEqual(parts[:2], ["", "d"])
                 self.assertEqual(len(parts), 4)
                 self.assertEqual(parts[2], parts[3])
+                self.assertFalse(link["keepTime"])
             self.assertLessEqual(
                 max(
                     panel["gridPos"]["y"] + panel["gridPos"]["h"]
