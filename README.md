@@ -11,7 +11,48 @@ artifact transfers, and the bounded control protocol. Caddy presents Grafana
 and the broker through one URL, and Cloudflare Quick Tunnel supplies public
 ingress without requiring an inbound port.
 
-## One-command setup
+## One-command setup on a cloud pod
+
+On a fresh cloud pod or any generic Linux x86-64 host:
+
+```sh
+git clone https://github.com/Daniel-Sinkin/qnpeps_dashboard.git
+cd qnpeps_dashboard
+./setup_pod.sh
+```
+
+That is the complete procedure; nothing else needs to be prepared or answered.
+`setup_pod.sh` assumes no interpreter, no database, and no module system on the
+host. It downloads every dependency as a pinned, checksummed artifact:
+
+- a relocatable CPython, so no system Python is required;
+- relocatable PostgreSQL binaries, so no database package is required;
+- Grafana OSS, Caddy, and `cloudflared`.
+
+When started as `root` it first installs the PostgreSQL runtime libraries
+through `apt-get` when available, creates an unprivileged `observatory`
+account, transfers ownership of the checkout to it, and re-executes itself as
+that account, because PostgreSQL refuses to run as `root`. Override the account
+name with `OBSERVATORY_SERVICE_USER`. Started as a normal user it skips that
+phase. Note that after the root path the checkout is owned by `observatory`, so
+later `git` commands run as `root` may need
+`git config --global --add safe.directory`.
+
+It then creates the environment, generates all secrets, initializes a private
+database cluster, provisions the schema and dashboards, runs the test suite, and
+launches the supervised stack detached through `setsid`. Every port is
+overridable; see the `RUN_OBSERVATORY_*` and `OBSERVABILITY_POSTGRES_PORT`
+defaults in the script. The command is idempotent and preserves secrets,
+PostgreSQL data, Grafana state, and cached artifacts across runs.
+
+At completion it probes the public URL and reports whether the tunnel actually
+carries traffic. A Quick Tunnel needs outbound port **7844**; `cloudflared`
+registers a hostname over port 443 even when 7844 is blocked, so a blocked host
+otherwise prints a valid-looking URL that answers every request with HTTP 530.
+The probe turns that into an explicit `UNREACHABLE` line rather than a silent
+failure.
+
+## One-command setup on JupyterJSC
 
 On a fresh JupyterJSC allocation:
 
