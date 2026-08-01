@@ -2186,6 +2186,24 @@ class DashboardStore:
             run = self.get(identifier)
             return deepcopy(run.public_state()) if run is not None else None
 
+    def forget_runs(self) -> int:
+        """Drop every in-memory run record and report how many were dropped.
+
+        The journal is left untouched, because the writer role is append-only by
+        design and clearing persisted telemetry is an out-of-band operation for
+        the database owner. This releases the bounded in-memory store, which
+        otherwise refuses new registrations once max_runs is reached, so a demo
+        that restarts runs on a cycle can keep going. The display order counter
+        keeps advancing so surviving snapshot rows cannot collide with a reused
+        order.
+        """
+        with self.lock:
+            forgotten = len(self.runs)
+            self.runs.clear()
+            self.uuid_by_run_id.clear()
+            self.revision += 1
+            return forgotten
+
     def connection_resume(self, run_uuid: str) -> dict[str, Any]:
         with self.lock:
             run = self.runs.get(run_uuid)

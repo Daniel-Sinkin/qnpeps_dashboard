@@ -150,29 +150,6 @@ def field_override(name: str, properties: list[tuple[str, Any]]) -> dict:
     }
 
 
-def fetch_action(
-    *,
-    title: str,
-    method: str,
-    url: str,
-    confirmation: str,
-) -> dict:
-    return {
-        "confirmation": confirmation,
-        "fetch": {
-            "body": "",
-            "headers": [],
-            "method": method,
-            "queryParams": [],
-            "url": url,
-        },
-        "oneClick": True,
-        "title": title,
-        "type": "fetch",
-        "variables": [],
-    }
-
-
 def run_variable() -> dict:
     query = """
 SELECT
@@ -192,7 +169,11 @@ ORDER BY display_order
         "name": "run",
         "options": [],
         "query": query,
-        "refresh": 1,
+        # Re-query on every time range change, which the five-second auto
+        # refresh triggers. A run list that only refreshed on page load would
+        # keep a selected run that no longer exists, and every panel would
+        # filter to nothing until someone reloaded the tab.
+        "refresh": 2,
         "regex": "",
         "skipUrlSync": False,
         "sort": 0,
@@ -201,11 +182,17 @@ ORDER BY display_order
 
 
 def navigation_links(active_uid: str) -> list[dict[str, Any]]:
+    """Link the dashboards through Grafana's own routes.
+
+    These have to be canonical ``/d/{uid}/{uid}`` paths. Grafana's router
+    handles link clicks inside the app, so a path it does not recognise, such as
+    a broker redirect, renders its own "page not found" instead of leaving the
+    app. The default range is relative, so a plain dashboard route already opens
+    on the current window without a redirect arranging it.
+    """
     destinations = [
         ("Overview", "run-overview"),
         ("Logs", "run-logs"),
-        ("Run description", "run-description"),
-        ("Data", "run-data"),
     ]
     return [
         {
@@ -245,7 +232,9 @@ def dashboard(
         "schemaVersion": 41,
         "tags": ["hpc", "observability"],
         "templating": {"list": [run_variable(), *(variables or [])]},
-        "time": {"from": "now-30d", "to": "now"},
+        # Relative on purpose: a dashboard left open on a screen has to follow
+        # a demo reset, and an absolute start would freeze on the cleared cycle.
+        "time": {"from": "now-10m", "to": "now"},
         "timepicker": {},
         "timezone": "browser",
         "title": title,
@@ -297,73 +286,167 @@ WHERE run_uuid = '$run'::uuid
 ORDER BY sequence
 """
 
-SUMMARY_SQL = """
-SELECT facts.metric AS "Metric", facts.value AS "Value"
-FROM observability.current_summary AS summary
-CROSS JOIN LATERAL (
-    VALUES
-        (1, 'Run', summary.run_id),
-        (2, 'Status', summary.status),
-        (3, 'Connected', CASE WHEN summary.connected THEN 'yes' ELSE 'no' END),
-        (
-            4,
-            'Progress',
-            COALESCE(summary.current_iteration::text, '—')
-                || ' / '
-                || COALESCE(summary.expected_iterations::text, '—')
-        ),
-        (5, 'Phase', COALESCE(summary.phase, '—')),
-        (
-            6,
-            'Iteration time',
-            COALESCE(round(summary.iteration_seconds::numeric, 3)::text || ' s', '—')
-        ),
-        (
-            7,
-            'ESS',
-            COALESCE(round(summary.ess_percent::numeric, 2)::text || ' %', '—')
-        ),
-        (
-            8,
-            'Core hours',
-            COALESCE(round(summary.core_hours_spent::numeric, 2)::text, '0')
-                || ' / '
-                || COALESCE(round(summary.core_hour_budget::numeric, 2)::text, '—')
-        ),
-        (
-            9,
-            'GPU delivery',
-            COALESCE(round(summary.gpu_tpp_percent::numeric, 1)::text || ' %', '—')
-        ),
-        (
-            10,
-            'GPU memory',
-            COALESCE(round(summary.gpu_memory_used_gib::numeric, 2)::text, '—')
-                || ' / '
-                || COALESCE(round(summary.gpu_memory_total_gib::numeric, 2)::text, '—')
-                || ' GiB'
-        ),
-        (11, 'Checkpoints', COALESCE(summary.checkpoint_count::text, '0')),
-        (
-            12,
-            'Incidents',
-            'numerical '
-                || COALESCE(summary.numerical_errors::text, '0')
-                || '  crash '
-                || COALESCE(summary.crashes::text, '0')
-                || '  reset '
-                || COALESCE(summary.resets::text, '0')
-                || '  stall '
-                || COALESCE(summary.stalls::text, '0')
-        ),
-        (
-            13,
-            'Last update',
-            COALESCE(to_char(summary.last_update_at, 'YYYY-MM-DD HH24:MI:SS TZ'), '—')
-        )
-) AS facts(sort_order, metric, value)
-WHERE summary.run_uuid = '$run'::uuid
+CHECKPOINT_MEGABYTES = 13.6
+
+# The checkpoint stream carries metadata only, so the table reports the volume
+# a run has written from a fixed per-checkpoint size rather than a measurement.
+SUMMARY_SQL = f"""
+SELECT facts.label AS "Label", facts.value AS "Value"
+FROM (
+    SELECT scalar.sort_order, scalar.label, scalar.value
+    FROM observability.current_summary AS summary
+    CROSS JOIN LATERAL (
+        VALUES
+            (10, 'Run', summary.run_id),
+            (20, 'Status', summary.status),
+            (
+                30,
+                'Connected',
+                CASE WHEN summary.connected THEN 'yes' ELSE 'no' END
+            ),
+            (
+                40,
+                'Progress',
+                COALESCE(summary.current_iteration::text, '—')
+                    || ' / '
+                    || COALESCE(summary.expected_iterations::text, '—')
+                    || COALESCE(
+                        ' ('
+                            || round(summary.progress_percent::numeric, 1)::text
+                            || ' %)',
+                        ''
+                    )
+            ),
+            (
+                50,
+                'Iteration time',
+                COALESCE(
+                    round(summary.iteration_seconds::numeric, 3)::text || ' s',
+                    '—'
+                )
+            ),
+            (60, 'Energy', COALESCE(round(summary.energy::numeric, 6)::text, '—')),
+            (
+                70,
+                'ESS',
+                COALESCE(round(summary.ess_percent::numeric, 2)::text || ' %', '—')
+            ),
+            (
+                80,
+                'Core hours',
+                COALESCE(round(summary.core_hours_spent::numeric, 2)::text, '0')
+                    || ' / '
+                    || COALESCE(
+                        round(summary.core_hour_budget::numeric, 2)::text,
+                        '—'
+                    )
+            ),
+            (
+                90,
+                'GPU delivery',
+                COALESCE(
+                    round(summary.gpu_tpp_percent::numeric, 1)::text || ' %',
+                    '—'
+                )
+            ),
+            (
+                200,
+                'Checkpoints',
+                COALESCE(summary.checkpoint_count::text, '0')
+                    || COALESCE(
+                        ' ('
+                            || CASE
+                                WHEN summary.checkpoint_count
+                                    * {CHECKPOINT_MEGABYTES} >= 1000
+                                THEN round(
+                                    (
+                                        summary.checkpoint_count
+                                        * {CHECKPOINT_MEGABYTES} / 1000
+                                    )::numeric,
+                                    2
+                                )::text || ' GB'
+                                ELSE round(
+                                    (
+                                        summary.checkpoint_count
+                                        * {CHECKPOINT_MEGABYTES}
+                                    )::numeric,
+                                    1
+                                )::text || ' MB'
+                            END
+                            || ')',
+                        ''
+                    )
+            ),
+            (
+                210,
+                'Incidents',
+                'numerical '
+                    || COALESCE(summary.numerical_errors::text, '0')
+                    || '  crash '
+                    || COALESCE(summary.crashes::text, '0')
+                    || '  reset '
+                    || COALESCE(summary.resets::text, '0')
+                    || '  stall '
+                    || COALESCE(summary.stalls::text, '0')
+            ),
+            (
+                220,
+                'Last update',
+                COALESCE(
+                    to_char(summary.last_update_at, 'YYYY-MM-DD HH24:MI:SS TZ'),
+                    '—'
+                )
+            )
+    ) AS scalar(sort_order, label, value)
+    WHERE summary.run_uuid = '$run'::uuid
+    UNION ALL
+    SELECT
+        100 + gpu.index,
+        'GPU ' || gpu.index::text || ' memory',
+        COALESCE(round(summary.gpu_memory_used_gib::numeric, 1)::text, '—')
+            || ' / '
+            || COALESCE(round(summary.gpu_memory_total_gib::numeric, 1)::text, '—')
+            || ' GiB'
+            || COALESCE(
+                ' ('
+                    || round(
+                        (
+                            100 * summary.gpu_memory_used_gib
+                            / NULLIF(summary.gpu_memory_total_gib, 0)
+                        )::numeric,
+                        1
+                    )::text
+                    || ' %)',
+                ''
+            )
+    FROM observability.current_summary AS summary
+    CROSS JOIN generate_series(
+        0,
+        GREATEST(COALESCE(summary.gpus_per_node, 1), 1) - 1
+    ) AS gpu(index)
+    WHERE summary.run_uuid = '$run'::uuid
+) AS facts
 ORDER BY facts.sort_order
+"""
+
+ENERGY_STEP_SQL = """
+SELECT
+    event_time AS "time",
+    100.0 * (energy - previous_energy) / abs(NULLIF(previous_energy, 0))
+        AS "Relative step"
+FROM (
+    SELECT
+        event_time,
+        sequence,
+        energy,
+        lag(energy) OVER (ORDER BY sequence) AS previous_energy
+    FROM observability.progress_samples
+    WHERE run_uuid = '$run'::uuid
+      AND energy IS NOT NULL
+      AND $__timeFilter(event_time)
+) AS stepped
+WHERE previous_energy IS NOT NULL
+ORDER BY sequence
 """
 
 
@@ -406,6 +489,19 @@ def overview_dashboard() -> dict:
             ],
         )
     ]
+    step_overrides = [
+        field_override(
+            "Relative step",
+            [
+                ("color", {"fixedColor": "#8AB8FF", "mode": "fixed"}),
+                ("custom.lineWidth", 1),
+                ("custom.fillOpacity", 8),
+                ("custom.axisCenteredZero", True),
+                ("unit", "percent"),
+                ("decimals", 3),
+            ],
+        )
+    ]
     panels = [
         time_series_panel(
             panel_id=1,
@@ -414,17 +510,27 @@ def overview_dashboard() -> dict:
             x=0,
             y=0,
             width=16,
-            height=11,
+            height=9,
             overrides=energy_overrides,
+        ),
+        time_series_panel(
+            panel_id=4,
+            title="Energy step (relative, one iteration)",
+            sql=ENERGY_STEP_SQL,
+            x=0,
+            y=9,
+            width=16,
+            height=7,
+            overrides=step_overrides,
         ),
         time_series_panel(
             panel_id=2,
             title="Effective sample size",
             sql=ESS_SQL,
             x=0,
-            y=11,
+            y=16,
             width=16,
-            height=11,
+            height=8,
             overrides=ess_overrides,
             minimum=0,
             maximum=100,
@@ -436,9 +542,9 @@ def overview_dashboard() -> dict:
             x=16,
             y=0,
             width=8,
-            height=22,
+            height=24,
             overrides=[
-                field_override("Metric", [("custom.width", 130)]),
+                field_override("Label", [("custom.width", 130)]),
                 field_override("Value", [("custom.wrapText", True)]),
             ],
         ),
@@ -528,194 +634,11 @@ LIMIT 2000
     )
 
 
-def description_dashboard() -> dict:
-    sql = """
-SELECT
-    section AS "Section",
-    field AS "Field",
-    COALESCE(value, '—') AS "Value"
-FROM observability.run_detail_rows
-WHERE run_uuid = '$run'::uuid
-ORDER BY section_order, field_order, field
-"""
-    panel = table_panel(
-        panel_id=1,
-        title="Registered run, parameters, hardware, and software",
-        sql=sql,
-        x=0,
-        y=0,
-        width=24,
-        height=26,
-        overrides=[
-            field_override("Section", [("custom.width", 170)]),
-            field_override("Field", [("custom.width", 220)]),
-            field_override("Value", [("custom.wrapText", True)]),
-        ],
-    )
-    return dashboard(
-        title="Run description",
-        uid="run-description",
-        panels=[panel],
-    )
-
-
-def data_dashboard() -> dict:
-    command_action = fetch_action(
-        title="Run command",
-        method="POST",
-        url=(
-            "../../broker/api/v1/control/runs/${run}/commands/"
-            '${__data.fields["Command"]}'
-        ),
-        confirmation="Send this bounded command to the selected experiment?",
-    )
-    request_action = fetch_action(
-        title="Request artifact",
-        method="POST",
-        url=(
-            "../../broker/api/v1/control/runs/${run}/artifacts/"
-            '${__data.fields["Artifact ID"]}'
-        ),
-        confirmation="Request this artifact from the selected experiment?",
-    )
-    commands = table_panel(
-        panel_id=1,
-        title="Provider commands",
-        sql="""
-SELECT *
-FROM (
-    VALUES
-        ('Refresh catalog', 'refresh-catalog'),
-        ('Enable recent-sample feed', 'samples-on'),
-        ('Disable recent-sample feed', 'samples-off')
-) AS commands("Action", "Command")
-""",
-        x=0,
-        y=0,
-        width=8,
-        height=6,
-        overrides=[
-            field_override(
-                "Action",
-                [
-                    ("custom.cellOptions", {"type": "actions"}),
-                    ("actions", [command_action]),
-                ],
-            )
-        ],
-    )
-    catalog = table_panel(
-        panel_id=2,
-        title="Available provider data",
-        sql="""
-SELECT
-    'Request' AS "Request",
-    artifact_id AS "Artifact ID",
-    kind AS "Kind",
-    label AS "Label",
-    iteration AS "Iteration",
-    pg_size_pretty(size_bytes) AS "Size",
-    temporary AS "Temporary",
-    expires_at AS "Expires"
-FROM observability.catalog_items
-WHERE run_uuid = '$run'::uuid
-ORDER BY kind, iteration DESC NULLS LAST, artifact_id
-""",
-        x=8,
-        y=0,
-        width=16,
-        height=11,
-        overrides=[
-            field_override(
-                "Request",
-                [
-                    ("custom.cellOptions", {"type": "actions"}),
-                    ("actions", [request_action]),
-                    ("custom.width", 100),
-                ],
-            )
-        ],
-    )
-    cache = table_panel(
-        panel_id=3,
-        title="Cached downloads",
-        sql="""
-SELECT
-    'Download' AS "Download",
-    cache_id AS "Cache ID",
-    artifact_id AS "Artifact ID",
-    kind AS "Kind",
-    label AS "Label",
-    iteration AS "Iteration",
-    pg_size_pretty(size_bytes) AS "Size",
-    received_at AS "Received"
-FROM observability.cached_artifacts
-WHERE run_uuid = '$run'::uuid
-ORDER BY received_at DESC
-""",
-        x=0,
-        y=11,
-        width=12,
-        height=10,
-        overrides=[
-            field_override(
-                "Download",
-                [
-                    (
-                        "links",
-                        [
-                            {
-                                "targetBlank": True,
-                                "title": "Download",
-                                "url": (
-                                    "../../broker/api/v2/artifacts/${run}/"
-                                    '${__data.fields["Cache ID"]}'
-                                ),
-                            }
-                        ],
-                    ),
-                    ("custom.cellOptions", {"type": "data-links"}),
-                    ("custom.width", 100),
-                ],
-            )
-        ],
-    )
-    requests = table_panel(
-        panel_id=4,
-        title="Artifact requests",
-        sql="""
-SELECT
-    request_id AS "Request ID",
-    artifact_id AS "Artifact ID",
-    status AS "Status",
-    updated_at AS "Updated",
-    COALESCE(error, '') AS "Error"
-FROM observability.artifact_requests
-WHERE run_uuid = '$run'::uuid
-ORDER BY updated_at DESC
-""",
-        x=12,
-        y=11,
-        width=12,
-        height=10,
-        overrides=[
-            field_override("Error", [("custom.wrapText", True)]),
-        ],
-    )
-    return dashboard(
-        title="Run data",
-        uid="run-data",
-        panels=[commands, catalog, cache, requests],
-    )
-
-
 def main() -> None:
     DASHBOARD_DIR.mkdir(parents=True, exist_ok=True)
     dashboards = [
         overview_dashboard(),
         logs_dashboard(),
-        description_dashboard(),
-        data_dashboard(),
     ]
     for item in dashboards:
         destination = DASHBOARD_DIR / f"{item['uid']}.json"

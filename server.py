@@ -7,12 +7,14 @@ import argparse
 import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import hmac
 import json
 import os
 from pathlib import Path
 import sys
 from typing import Any
+from urllib.parse import urlencode
 import uuid
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
@@ -54,6 +56,16 @@ DEFAULT_CACHE_ROOT = Path("var/artifacts")
 MAX_HTTP_BODY_BYTES = 256 * 1024
 DEFAULT_MAX_ARTIFACT_BYTES = 256 * 1024 * 1024
 REGISTRATION_TIMEOUT_SECONDS = 10.0
+
+DASHBOARD_UIDS = (
+    "run-overview",
+    "run-logs",
+)
+DEFAULT_DASHBOARD_UID = "run-overview"
+DASHBOARD_MINIMUM_WINDOW_MINUTES = 10
+FORWARDED_PREFIX_CHARACTERS = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/_-."
+)
 
 
 @dataclass
@@ -107,6 +119,103 @@ def _control_authorized(
     if expected_token is not None:
         return _authorized(expected_token, authorization)
     return trusted_proxy_header is None
+
+
+def _epoch_milliseconds(timestamp: str | None) -> int | None:
+    if not timestamp:
+        return None
+    text = f"{timestamp[:-1]}+00:00" if timestamp.endswith("Z") else timestamp
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return int(parsed.timestamp() * 1000)
+
+
+def _data_start_milliseconds(summaries: list[dict[str, Any]]) -> int | None:
+    starts = []
+    for summary in summaries:
+        milliseconds = _epoch_milliseconds(summary.get("started_at"))
+        if milliseconds is not None:
+            starts.append(milliseconds)
+    return min(starts) if starts else None
+
+
+def _relative_window_from(
+    start_milliseconds: int | None,
+    now_milliseconds: float,
+) -> str:
+    """Return a dateMath ``from`` that spans everything since the data started.
+
+    The value stays relative deliberately. An absolute start would freeze the
+    window at whatever the data start was when the page opened, so a dashboard
+    left on a screen would keep showing the window of a cycle that has since
+    been cleared and restarted. A relative window is re-evaluated on every
+    refresh, so it follows a reset without anyone reloading the tab.
+    """
+    if start_milliseconds is None:
+        return f"now-{DASHBOARD_MINIMUM_WINDOW_MINUTES}m"
+    age_minutes = (now_milliseconds - start_milliseconds) / 60_000.0
+    minutes = max(DASHBOARD_MINIMUM_WINDOW_MINUTES, int(age_minutes) + 1)
+    return f"now-{minutes}m"
+
+
+def _forwarded_prefix(request: Request) -> str:
+    """Return the mount prefix a front proxy reports, or an empty string.
+
+    Grafana is reachable both at the site root and under a Jupyter
+    ``/proxy/8080`` prefix, so a redirect has to stay inside whichever mount
+    the request arrived through. The value is attacker-supplied, so only
+    same-origin absolute paths are accepted.
+    """
+    prefix = (request.headers.get("x-forwarded-prefix") or "").rstrip("/")
+    if not prefix or not prefix.startswith("/") or prefix.startswith("//"):
+        return ""
+    if ".." in prefix:
+        return ""
+    if any(character not in FORWARDED_PREFIX_CHARACTERS for character in prefix):
+        return ""
+    return prefix
+
+
+def _dashboard_redirect(
+    *,
+    uid: str,
+    request: Request,
+    summaries: list[dict[str, Any]],
+    journal: Any | None = None,
+) -> Response:
+    """Redirect to a dashboard whose time range starts where the data starts.
+
+    Grafana resolves ``time.from`` with ``dateMath`` alone, so a dashboard
+    cannot express "the first event" on its own. The broker sizes the window to
+    the age of the earliest run it can see instead. The journal is asked first,
+    because it shares a source with the panels and therefore also reflects a
+    truncation that the in-memory store has not seen.
+    """
+    start = None
+    if journal is not None and hasattr(journal, "data_start_milliseconds"):
+        start = journal.data_start_milliseconds()
+    if start is None:
+        start = _data_start_milliseconds(summaries)
+    time_from = _relative_window_from(
+        start,
+        datetime.now(timezone.utc).timestamp() * 1000.0,
+    )
+    parameters = [
+        (key, value)
+        for key, value in request.query_params.multi_items()
+        if key not in ("from", "to")
+    ]
+    parameters.append(("from", time_from))
+    parameters.append(("to", "now"))
+    target = f"{_forwarded_prefix(request)}/d/{uid}/{uid}?{urlencode(parameters)}"
+    return Response(
+        status_code=302,
+        headers={"Location": target, "Cache-Control": "no-store"},
+    )
 
 
 def _error_status(error: Exception) -> int:
@@ -252,6 +361,29 @@ def create_application(
             "health": "/healthz",
         }
 
+    @api.api_route("/home", methods=["GET", "HEAD"])
+    async def dashboard_home(request: Request) -> Response:
+        return _dashboard_redirect(
+            uid=DEFAULT_DASHBOARD_UID,
+            request=request,
+            summaries=store.summaries(),
+            journal=journal,
+        )
+
+    @api.api_route("/view/{uid}", methods=["GET", "HEAD"])
+    async def dashboard_view(uid: str, request: Request) -> Response:
+        if uid not in DASHBOARD_UIDS:
+            return JSONResponse(
+                status_code=404,
+                content={"error": "dashboard was not found", "status": 404},
+            )
+        return _dashboard_redirect(
+            uid=uid,
+            request=request,
+            summaries=store.summaries(),
+            journal=journal,
+        )
+
     @api.get("/healthz")
     async def health() -> Response:
         database_connected = (
@@ -336,16 +468,21 @@ def create_application(
             return _error_response(
                 EventError("request body size is outside the accepted range")
             )
+        # Parsing and ingestion need separate blocks: the store's errors all
+        # descend from EventError, which is a ValueError, so folding them into
+        # the parse handler reports every rejected event as malformed JSON and
+        # leaves the real reason invisible to the provider.
         try:
             raw = strict_json_loads(payload)
-            reduced_run, duplicate = store.ingest(raw)
         except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
             return _error_response(EventError("request body is not valid JSON"))
+        try:
+            reduced_run, duplicate = store.ingest(raw)
         except (
             EventConflict,
-            EventError,
-            PersistenceError,
             StoreCapacityError,
+            PersistenceError,
+            EventError,
         ) as error:
             return _error_response(error)
         return JSONResponse(
@@ -366,6 +503,24 @@ def create_application(
             authorization=request.headers.get("authorization"),
             trusted_proxy_header=trusted_proxy_header,
             request=request,
+        )
+
+    @api.post("/api/v1/control/forget-runs")
+    async def forget_runs(request: Request) -> Response:
+        # Deliberately not control_allowed(): Caddy stamps the trusted proxy
+        # header on every public /broker request, so accepting that shortcut
+        # would let any visitor clear the run list. This one needs the token.
+        if control_token is None or not _authorized(
+            control_token,
+            request.headers.get("authorization"),
+        ):
+            return _unauthorized_control_response()
+        return JSONResponse(
+            {
+                "accepted": True,
+                "forgotten": store.forget_runs(),
+                "revision": store.revision,
+            }
         )
 
     @api.post("/api/v1/control/runs/{run_uuid}/catalog")
@@ -406,6 +561,9 @@ def create_application(
             return _unauthorized_control_response()
         try:
             raw = strict_json_loads(await request.body())
+        except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
+            return _error_response(EventError("request body is not valid JSON"))
+        try:
             if not isinstance(raw, dict) or set(raw) != {"enabled"}:
                 raise EventError(
                     "sample subscription body must contain only enabled"
@@ -414,9 +572,7 @@ def create_application(
                 run_uuid,
                 enabled=raw["enabled"],
             )
-        except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
-            return _error_response(EventError("request body is not valid JSON"))
-        except (EventConflict, EventError, PersistenceError) as error:
+        except (EventConflict, PersistenceError, EventError) as error:
             return _error_response(error)
         return JSONResponse({"accepted": True, "sample_subscription": state})
 

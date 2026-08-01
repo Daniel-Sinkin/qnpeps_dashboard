@@ -6,7 +6,9 @@ providers:
     folder: Run observatory
     folderUid: run-observatory
     type: file
-    disableDeletion: true
+    # False so a dashboard removed from the directory also leaves Grafana,
+    # rather than lingering in the list with no file behind it.
+    disableDeletion: false
     allowUiUpdates: false
     updateIntervalSeconds: 30
     options:

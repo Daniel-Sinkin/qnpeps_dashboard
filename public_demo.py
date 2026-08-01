@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 import json
@@ -22,45 +23,54 @@ DEFAULT_DURATION_SECONDS = 10 * 60
 DEFAULT_INTERVAL_SECONDS = 5.0
 DEFAULT_CHECKPOINT_INTERVAL_SECONDS = 2.0
 PRINT_LOCK = threading.Lock()
+
+ENERGY_DECAY_RATE = 4.2
+ENERGY_RELAXATION_ITERATIONS = 18.0
+ENERGY_SPREAD_FRACTION = 0.04
+ENERGY_CONVERGED_SPREAD_FRACTION = 0.25
+ENERGY_AVERAGE_WINDOW = 24
 PRESETS = [
     {
-        "slug": "jupiter-l32d7",
-        "title": "Jupiter L32 D7 async pipeline",
-        "system": "JUPITER Booster",
-        "accelerator": "GH200",
-        "nodes": 8,
-        "gpus_per_node": 4,
-        "memory_gib": 96.0,
-        "energy_start": -0.18,
-        "energy_gain": 0.72,
-        "iteration_seconds": 330.0,
-        "budget": 80_000.0,
-    },
-    {
-        "slug": "a100-l16d12",
-        "title": "A100 L16 D12 recovery study",
+        "slug": "jureca-l16d7",
+        "title": "JURECA L16D7",
         "system": "JURECA-DC",
         "accelerator": "A100 40GB",
         "nodes": 1,
         "gpus_per_node": 4,
         "memory_gib": 40.0,
+        "memory_fraction": 0.765,
         "energy_start": -0.12,
         "energy_gain": 0.56,
-        "iteration_seconds": 610.0,
+        "iteration_seconds": 240.0,
         "budget": 12_000.0,
     },
     {
-        "slug": "h100-l32d7",
-        "title": "H100 L32 D7 throughput panel",
-        "system": "Remote H100 cluster",
-        "accelerator": "H100 SXM",
-        "nodes": 2,
-        "gpus_per_node": 8,
-        "memory_gib": 80.0,
-        "energy_start": -0.24,
+        "slug": "jupiter-l16d12",
+        "title": "JUPITER L16D12",
+        "system": "JUPITER Booster",
+        "accelerator": "GH200",
+        "nodes": 4,
+        "gpus_per_node": 4,
+        "memory_gib": 96.0,
+        "memory_fraction": 0.812,
+        "energy_start": -0.18,
         "energy_gain": 0.64,
-        "iteration_seconds": 205.0,
-        "budget": 24_000.0,
+        "iteration_seconds": 520.0,
+        "budget": 48_000.0,
+    },
+    {
+        "slug": "jupiter-l32d7",
+        "title": "JUPITER L32D7",
+        "system": "JUPITER Booster",
+        "accelerator": "GH200",
+        "nodes": 8,
+        "gpus_per_node": 4,
+        "memory_gib": 96.0,
+        "memory_fraction": 0.694,
+        "energy_start": -0.24,
+        "energy_gain": 0.72,
+        "iteration_seconds": 330.0,
+        "budget": 80_000.0,
     },
 ]
 
@@ -176,20 +186,55 @@ def wait_until(target: float) -> None:
         time.sleep(min(remaining, 1.0))
 
 
+class EnergySeries:
+    """Ornstein-Uhlenbeck fluctuations around a slowly decaying energy.
+
+    The trend is the deterministic optimisation curve. The fluctuation is an
+    exactly discretised Ornstein-Uhlenbeck process, so consecutive iterations
+    stay correlated over roughly ``ENERGY_RELAXATION_ITERATIONS`` and wander
+    instead of jumping independently, and its spread contracts towards
+    ``ENERGY_CONVERGED_SPREAD_FRACTION`` as the run converges. The reported
+    moving average is a real trailing mean over that series.
+    """
+
+    def __init__(self, preset: dict[str, Any], *, rng: random.Random) -> None:
+        self.preset = preset
+        self.rng = rng
+        self.relaxation = math.exp(-1.0 / ENERGY_RELAXATION_ITERATIONS)
+        self.spread = preset["energy_gain"] * ENERGY_SPREAD_FRACTION
+        self.deviation = rng.gauss(0.0, self.spread)
+        self.window: deque[float] = deque(maxlen=ENERGY_AVERAGE_WINDOW)
+
+    def trend(self, progress: float) -> float:
+        return self.preset["energy_start"] - self.preset["energy_gain"] * (
+            1.0 - math.exp(-ENERGY_DECAY_RATE * progress)
+        )
+
+    def advance(self, progress: float) -> tuple[float, float]:
+        # The increment keeps the process stationary with standard deviation
+        # self.spread, so the contraction below is the only thing that shapes
+        # the amplitude over the run.
+        increment = self.spread * math.sqrt(1.0 - self.relaxation**2)
+        self.deviation = self.deviation * self.relaxation + self.rng.gauss(
+            0.0,
+            increment,
+        )
+        contraction = 1.0 - (1.0 - ENERGY_CONVERGED_SPREAD_FRACTION) * progress
+        energy = self.trend(progress) + contraction * self.deviation
+        self.window.append(energy)
+        return energy, sum(self.window) / len(self.window)
+
+
 def progress_values(
     preset: dict[str, Any],
     *,
     iteration: int,
     total_iterations: int,
     rng: random.Random,
+    energy_series: EnergySeries,
 ) -> dict[str, Any]:
     progress = iteration / total_iterations
-    energy = (
-        preset["energy_start"]
-        - preset["energy_gain"] * (1 - math.exp(-4.2 * progress))
-        + 0.035 * math.sin(iteration * 0.27)
-        + rng.uniform(-0.006, 0.006)
-    )
+    energy, energy_moving_average = energy_series.advance(progress)
     iteration_seconds = preset["iteration_seconds"] * rng.uniform(0.88, 1.15)
     ess_percent = min(
         97.0,
@@ -199,22 +244,14 @@ def progress_values(
         42.0,
         max(8.0, 24.0 + 8.0 * math.sin(iteration * 0.07) + rng.uniform(-2, 2)),
     )
+    # Allocated device memory does not drift once a run is resident, so this is
+    # a fixed fraction of the card rather than a wave.
     memory_total = preset["memory_gib"]
-    memory_used = memory_total * (
-        0.58 + 0.16 * math.sin(iteration * 0.045 + 0.7)
-    )
-    if progress < 0.2:
-        phase = "Double-layer environment"
-    elif progress < 0.5:
-        phase = "Sampling and reweighting"
-    elif progress < 0.78:
-        phase = "Energy and derivatives"
-    else:
-        phase = "minSR direction"
+    memory_used = memory_total * preset["memory_fraction"]
     return {
         "iteration_seconds": iteration_seconds,
         "energy": energy,
-        "energy_moving_average": energy - 0.008 * math.sin(iteration * 0.27),
+        "energy_moving_average": energy_moving_average,
         "ess_percent": ess_percent,
         "gpu_tflops": 10.0 * gpu_tpp_percent,
         "gpu_tpp_percent": gpu_tpp_percent,
@@ -223,7 +260,6 @@ def progress_values(
         "throughput": 4096.0 / iteration_seconds,
         "throughput_unit": "samples/s",
         "eta_seconds": iteration_seconds * (total_iterations - iteration),
-        "phase": phase,
     }
 
 
@@ -244,6 +280,7 @@ def run_experiment(
     allocation_id = f"{run_id}-main"
     iterations = max(1, math.ceil(duration / interval))
     rng = random.Random(20260724 + index * 10_003)
+    energy_series = EnergySeries(preset, rng=rng)
     sender = EventSender(
         endpoint=endpoint,
         token=token,
@@ -315,6 +352,7 @@ def run_experiment(
                 iteration=iteration,
                 total_iterations=iterations,
                 rng=rng,
+                energy_series=energy_series,
             ),
             iteration=iteration,
             allocation_id=allocation_id,

@@ -152,6 +152,27 @@ class PostgresJournal:
                     ),
                 )
 
+    def data_start_milliseconds(self) -> int | None:
+        """Return when the earliest visible run started, in epoch milliseconds.
+
+        This reads the same view that feeds the dashboards, so a dashboard time
+        range derived from it matches what the panels can actually show even
+        after the telemetry tables are truncated behind a running broker.
+        """
+        try:
+            with self._lock, self._connection.transaction():
+                with self._connection.cursor() as cursor:
+                    cursor.execute(
+                        """
+                        SELECT (extract(epoch FROM min(started_at)) * 1000)::bigint
+                        FROM observability.current_summary
+                        """
+                    )
+                    row = cursor.fetchone()
+        except self._psycopg.Error:
+            return None
+        return row[0] if row is not None else None
+
     def health(self) -> bool:
         try:
             with self._lock, self._connection.transaction():

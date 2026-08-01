@@ -8,8 +8,6 @@ from pathlib import Path
 import unittest
 
 from grafana.generate_dashboards import (
-    data_dashboard,
-    description_dashboard,
     logs_dashboard,
     overview_dashboard,
 )
@@ -24,8 +22,6 @@ class GrafanaProvisioningTests(unittest.TestCase):
         return [
             overview_dashboard(),
             logs_dashboard(),
-            description_dashboard(),
-            data_dashboard(),
         ]
 
     def test_generated_dashboards_are_current_and_share_fixed_run_variable(
@@ -34,7 +30,7 @@ class GrafanaProvisioningTests(unittest.TestCase):
         expected = self.dashboards()
         self.assertEqual(
             [item["uid"] for item in expected],
-            ["run-overview", "run-logs", "run-description", "run-data"],
+            ["run-overview", "run-logs"],
         )
         for dashboard in expected:
             path = GRAFANA_ROOT / "dashboards" / f"{dashboard['uid']}.json"
@@ -47,11 +43,19 @@ class GrafanaProvisioningTests(unittest.TestCase):
             self.assertEqual(run["name"], "run")
             self.assertIn("ORDER BY display_order", run["query"])
             self.assertFalse(run["multi"])
+            # Refreshing on time range change keeps the run list current under
+            # auto refresh, so a reset cannot leave a stale run selected.
+            self.assertEqual(run["refresh"], 2)
+            uids = [item["uid"] for item in expected]
+            # Canonical Grafana routes: the app's own router handles these, and
+            # a path it does not know renders its "page not found" instead.
             for link in dashboard["links"]:
                 parts = link["url"].split("/")
                 self.assertEqual(parts[:2], ["", "d"])
                 self.assertEqual(len(parts), 4)
                 self.assertEqual(parts[2], parts[3])
+                self.assertIn(parts[2], uids)
+                self.assertNotEqual(parts[2], dashboard["uid"])
                 self.assertFalse(link["keepTime"])
             self.assertLessEqual(
                 max(
@@ -63,8 +67,20 @@ class GrafanaProvisioningTests(unittest.TestCase):
 
     def test_overview_uses_semantic_colors_and_buffered_energy_floor(self) -> None:
         dashboard = overview_dashboard()
+        titles = [panel["title"] for panel in dashboard["panels"]]
         energy = dashboard["panels"][0]
-        ess = dashboard["panels"][1]
+        step = dashboard["panels"][1]
+        ess = dashboard["panels"][2]
+        self.assertEqual(titles[0], "Energy")
+        self.assertTrue(titles[1].startswith("Energy step"))
+        # The step chart sits directly under the energy chart it differentiates.
+        self.assertEqual(step["gridPos"]["x"], energy["gridPos"]["x"])
+        self.assertEqual(
+            step["gridPos"]["y"],
+            energy["gridPos"]["y"] + energy["gridPos"]["h"],
+        )
+        self.assertIn("lag(energy)", step["targets"][0]["rawSql"])
+        self.assertIn("Relative step", step["targets"][0]["rawSql"])
         source = json.dumps(dashboard)
         self.assertIn("#F2495C", source)
         self.assertIn("#FF9830", source)
@@ -76,22 +92,6 @@ class GrafanaProvisioningTests(unittest.TestCase):
         self.assertIn("__scale floor", energy["targets"][0]["rawSql"])
         self.assertEqual(ess["fieldConfig"]["defaults"]["min"], 0)
         self.assertEqual(ess["fieldConfig"]["defaults"]["max"], 100)
-
-    def test_data_dashboard_actions_are_bounded_broker_calls(self) -> None:
-        dashboard = data_dashboard()
-        encoded = json.dumps(dashboard)
-        self.assertIn(
-            "../../broker/api/v1/control/runs/${run}/commands/",
-            encoded,
-        )
-        self.assertIn(
-            "../../broker/api/v1/control/runs/${run}/artifacts/",
-            encoded,
-        )
-        self.assertIn("../../broker/api/v2/artifacts/${run}/", encoded)
-        self.assertNotIn("shell", encoded.lower())
-        self.assertNotIn("cancel", encoded.lower())
-        self.assertNotIn("restart", encoded.lower())
 
     def test_datasource_uses_reader_and_environment_password(self) -> None:
         datasource = (

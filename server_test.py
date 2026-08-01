@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 import tempfile
 import unittest
 import uuid
@@ -13,7 +14,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from protocol import encode_binary_frame
-from server import create_application
+from server import _relative_window_from, create_application
 
 
 RUN_UUID = "b9859aa5-bde2-4e4f-a581-e589851711d8"
@@ -126,6 +127,158 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(health.json()["backend"], "fastapi-jsonl")
         self.assertIsNone(health.json()["database_connected"])
         self.assertEqual(health.json()["connected_experiments"], 0)
+
+    def test_relative_window_is_sized_to_the_data_and_has_a_floor(self) -> None:
+        minute = 60_000
+        now = 1_700_000_000_000.0
+        # No data yet, so fall back to the floor rather than an empty range.
+        self.assertEqual(_relative_window_from(None, now), "now-10m")
+        # Younger than the floor still gets the floor, so a fresh cycle is not
+        # squeezed into a sliver at the right edge.
+        self.assertEqual(_relative_window_from(now - 2 * minute, now), "now-10m")
+        # Older data widens the window to cover all of it.
+        self.assertEqual(_relative_window_from(now - 30 * minute, now), "now-31m")
+        self.assertEqual(_relative_window_from(now - 600 * minute, now), "now-601m")
+
+    def test_dashboard_entry_redirects_with_a_live_relative_window(self) -> None:
+        def target(location: str) -> tuple[str, str, int]:
+            path, _, query = location.partition("?")
+            match = re.search(r"(?:^|&)from=now-(\d+)m(?:&|$)", query)
+            self.assertIsNotNone(match, query)
+            return path, query, int(match.group(1))
+
+        empty = self.client.get("/home", follow_redirects=False)
+        self.assertEqual(empty.status_code, 302)
+        self.assertEqual(
+            empty.headers["location"],
+            "/d/run-overview/run-overview?from=now-10m&to=now",
+        )
+
+        self.client.post("/api/v1/events", json=started(run_id="later"))
+        path, query, minutes = target(
+            self.client.get("/home", follow_redirects=False).headers["location"]
+        )
+        self.assertEqual(path, "/d/run-overview/run-overview")
+        self.assertTrue(query.endswith("&to=now"), query)
+        # The fixture timestamp is in the past, so the window must exceed the
+        # floor to reach it.
+        self.assertGreater(minutes, 10)
+
+        # A supplied range is replaced, and other variables are carried through.
+        view = self.client.get(
+            "/view/run-logs?var-run=abc&from=now-30d&to=now-1d",
+            follow_redirects=False,
+        )
+        self.assertEqual(view.status_code, 302)
+        path, query, _ = target(view.headers["location"])
+        self.assertEqual(path, "/d/run-logs/run-logs")
+        self.assertTrue(query.startswith("var-run=abc&from=now-"), query)
+        self.assertTrue(query.endswith("&to=now"), query)
+        self.assertNotIn("now-30d", query)
+        self.assertNotIn("now-1d", query)
+
+        prefixed = self.client.get(
+            "/view/run-logs",
+            headers={"X-Forwarded-Prefix": "/proxy/8080"},
+            follow_redirects=False,
+        )
+        path, _, _ = target(prefixed.headers["location"])
+        self.assertEqual(path, "/proxy/8080/d/run-logs/run-logs")
+
+        for spoofed in ("//grafana.example", "/proxy/../../etc", "/pro xy"):
+            response = self.client.get(
+                "/view/run-logs",
+                headers={"X-Forwarded-Prefix": spoofed},
+                follow_redirects=False,
+            )
+            path, _, _ = target(response.headers["location"])
+            self.assertEqual(path, "/d/run-logs/run-logs")
+
+        unknown = self.client.get("/view/run-secrets", follow_redirects=False)
+        self.assertEqual(unknown.status_code, 404)
+
+        head = self.client.head("/home", follow_redirects=False)
+        self.assertEqual(head.status_code, 302)
+        path, _, _ = target(head.headers["location"])
+        self.assertEqual(path, "/d/run-overview/run-overview")
+
+    def test_forget_runs_requires_the_control_token_not_a_proxy_header(
+        self,
+    ) -> None:
+        application = create_application(
+            state_file=Path(self.temporary_directory.name) / "forget.jsonl",
+            cache_root=Path(self.temporary_directory.name) / "forget-artifacts",
+            ingest_token=None,
+            control_token="control-secret",
+            trusted_proxy_header="X-Observability-User",
+        )
+        with TestClient(application.server) as client:
+            client.post("/api/v1/events", json=started(run_id="first"))
+            client.post("/api/v1/events", json=started(run_id="second"))
+            self.assertEqual(len(client.get("/api/v1/runs").json()["runs"]), 2)
+
+            # Caddy stamps this header on every public /broker request, so it
+            # must not be enough on its own to clear the run list.
+            spoofed = client.post(
+                "/api/v1/control/forget-runs",
+                headers={"X-Observability-User": "grafana"},
+            )
+            self.assertEqual(spoofed.status_code, 401)
+            self.assertEqual(client.post("/api/v1/control/forget-runs").status_code, 401)
+            self.assertEqual(
+                client.post(
+                    "/api/v1/control/forget-runs",
+                    headers={"Authorization": "Bearer wrong"},
+                ).status_code,
+                401,
+            )
+            self.assertEqual(len(client.get("/api/v1/runs").json()["runs"]), 2)
+
+            accepted = client.post(
+                "/api/v1/control/forget-runs",
+                headers={"Authorization": "Bearer control-secret"},
+            )
+            self.assertEqual(accepted.status_code, 200)
+            self.assertEqual(accepted.json()["forgotten"], 2)
+            self.assertEqual(client.get("/api/v1/runs").json()["runs"], [])
+
+            # A fresh session after the reset must not collide with the
+            # display order the forgotten runs used.
+            client.post("/api/v1/events", json=started(run_id="third"))
+            runs = client.get("/api/v1/runs").json()["runs"]
+            self.assertEqual([item["run_id"] for item in runs], ["third"])
+            self.assertGreaterEqual(runs[0]["display_order"], 2)
+
+    def test_a_rejected_event_reports_its_own_reason_not_a_parse_error(
+        self,
+    ) -> None:
+        # Every store error descends from EventError, which is a ValueError, so
+        # ingesting inside the JSON parse handler reported a stale sequence as
+        # malformed JSON and hid the real reason from the provider.
+        self.assertEqual(
+            self.client.post(
+                "/api/v1/events",
+                json=started(run_id="stale", sequence=5),
+            ).status_code,
+            201,
+        )
+        conflict = self.client.post(
+            "/api/v1/events",
+            json=started(run_id="stale", sequence=2),
+        )
+        self.assertEqual(conflict.status_code, 409)
+        self.assertIn("sequence", conflict.json()["error"])
+        # A body that really is malformed still reports a parse failure.
+        malformed = self.client.post(
+            "/api/v1/events",
+            content=b"{not json",
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(malformed.status_code, 400)
+        self.assertEqual(
+            malformed.json()["error"],
+            "request body is not valid JSON",
+        )
 
     def test_http_event_compatibility_etags_and_fixed_order(self) -> None:
         first = self.client.post("/api/v1/events", json=started(run_id="first"))

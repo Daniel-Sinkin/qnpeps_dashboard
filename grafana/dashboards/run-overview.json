@@ -18,30 +18,6 @@
       "tooltip": "",
       "type": "link",
       "url": "/d/run-logs/run-logs"
-    },
-    {
-      "asDropdown": false,
-      "icon": "dashboard",
-      "includeVars": true,
-      "keepTime": false,
-      "tags": [],
-      "targetBlank": false,
-      "title": "Run description",
-      "tooltip": "",
-      "type": "link",
-      "url": "/d/run-description/run-description"
-    },
-    {
-      "asDropdown": false,
-      "icon": "dashboard",
-      "includeVars": true,
-      "keepTime": false,
-      "tags": [],
-      "targetBlank": false,
-      "title": "Data",
-      "tooltip": "",
-      "type": "link",
-      "url": "/d/run-data/run-data"
     }
   ],
   "liveNow": true,
@@ -182,7 +158,7 @@
         ]
       },
       "gridPos": {
-        "h": 11,
+        "h": 9,
         "w": 16,
         "x": 0,
         "y": 0
@@ -273,6 +249,138 @@
                 "value": null
               }
             ]
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Relative step"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "#8AB8FF",
+                  "mode": "fixed"
+                }
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 1
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 8
+              },
+              {
+                "id": "custom.axisCenteredZero",
+                "value": true
+              },
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 3
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 16,
+        "x": 0,
+        "y": 9
+      },
+      "id": 4,
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "min",
+            "max"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "hideZeros": false,
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "pluginVersion": "12.4.0",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "observability-postgres"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT\n    event_time AS \"time\",\n    100.0 * (energy - previous_energy) / abs(NULLIF(previous_energy, 0))\n        AS \"Relative step\"\nFROM (\n    SELECT\n        event_time,\n        sequence,\n        energy,\n        lag(energy) OVER (ORDER BY sequence) AS previous_energy\n    FROM observability.progress_samples\n    WHERE run_uuid = '$run'::uuid\n      AND energy IS NOT NULL\n      AND $__timeFilter(event_time)\n) AS stepped\nWHERE previous_energy IS NOT NULL\nORDER BY sequence",
+          "refId": "A"
+        }
+      ],
+      "title": "Energy step (relative, one iteration)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "observability-postgres"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisBorderShow": false,
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "",
+            "axisPlacement": "auto",
+            "barAlignment": 0,
+            "drawStyle": "line",
+            "fillOpacity": 4,
+            "gradientMode": "none",
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "insertNulls": false,
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "pointSize": 3,
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
           },
           "min": 0,
           "max": 100
@@ -300,10 +408,10 @@
         ]
       },
       "gridPos": {
-        "h": 11,
+        "h": 8,
         "w": 16,
         "x": 0,
-        "y": 11
+        "y": 16
       },
       "id": 2,
       "options": {
@@ -370,7 +478,7 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "Metric"
+              "options": "Label"
             },
             "properties": [
               {
@@ -394,7 +502,7 @@
         ]
       },
       "gridPos": {
-        "h": 22,
+        "h": 24,
         "w": 8,
         "x": 16,
         "y": 0
@@ -423,7 +531,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT facts.metric AS \"Metric\", facts.value AS \"Value\"\nFROM observability.current_summary AS summary\nCROSS JOIN LATERAL (\n    VALUES\n        (1, 'Run', summary.run_id),\n        (2, 'Status', summary.status),\n        (3, 'Connected', CASE WHEN summary.connected THEN 'yes' ELSE 'no' END),\n        (\n            4,\n            'Progress',\n            COALESCE(summary.current_iteration::text, '\u2014')\n                || ' / '\n                || COALESCE(summary.expected_iterations::text, '\u2014')\n        ),\n        (5, 'Phase', COALESCE(summary.phase, '\u2014')),\n        (\n            6,\n            'Iteration time',\n            COALESCE(round(summary.iteration_seconds::numeric, 3)::text || ' s', '\u2014')\n        ),\n        (\n            7,\n            'ESS',\n            COALESCE(round(summary.ess_percent::numeric, 2)::text || ' %', '\u2014')\n        ),\n        (\n            8,\n            'Core hours',\n            COALESCE(round(summary.core_hours_spent::numeric, 2)::text, '0')\n                || ' / '\n                || COALESCE(round(summary.core_hour_budget::numeric, 2)::text, '\u2014')\n        ),\n        (\n            9,\n            'GPU delivery',\n            COALESCE(round(summary.gpu_tpp_percent::numeric, 1)::text || ' %', '\u2014')\n        ),\n        (\n            10,\n            'GPU memory',\n            COALESCE(round(summary.gpu_memory_used_gib::numeric, 2)::text, '\u2014')\n                || ' / '\n                || COALESCE(round(summary.gpu_memory_total_gib::numeric, 2)::text, '\u2014')\n                || ' GiB'\n        ),\n        (11, 'Checkpoints', COALESCE(summary.checkpoint_count::text, '0')),\n        (\n            12,\n            'Incidents',\n            'numerical '\n                || COALESCE(summary.numerical_errors::text, '0')\n                || '  crash '\n                || COALESCE(summary.crashes::text, '0')\n                || '  reset '\n                || COALESCE(summary.resets::text, '0')\n                || '  stall '\n                || COALESCE(summary.stalls::text, '0')\n        ),\n        (\n            13,\n            'Last update',\n            COALESCE(to_char(summary.last_update_at, 'YYYY-MM-DD HH24:MI:SS TZ'), '\u2014')\n        )\n) AS facts(sort_order, metric, value)\nWHERE summary.run_uuid = '$run'::uuid\nORDER BY facts.sort_order",
+          "rawSql": "SELECT facts.label AS \"Label\", facts.value AS \"Value\"\nFROM (\n    SELECT scalar.sort_order, scalar.label, scalar.value\n    FROM observability.current_summary AS summary\n    CROSS JOIN LATERAL (\n        VALUES\n            (10, 'Run', summary.run_id),\n            (20, 'Status', summary.status),\n            (\n                30,\n                'Connected',\n                CASE WHEN summary.connected THEN 'yes' ELSE 'no' END\n            ),\n            (\n                40,\n                'Progress',\n                COALESCE(summary.current_iteration::text, '\u2014')\n                    || ' / '\n                    || COALESCE(summary.expected_iterations::text, '\u2014')\n                    || COALESCE(\n                        ' ('\n                            || round(summary.progress_percent::numeric, 1)::text\n                            || ' %)',\n                        ''\n                    )\n            ),\n            (\n                50,\n                'Iteration time',\n                COALESCE(\n                    round(summary.iteration_seconds::numeric, 3)::text || ' s',\n                    '\u2014'\n                )\n            ),\n            (60, 'Energy', COALESCE(round(summary.energy::numeric, 6)::text, '\u2014')),\n            (\n                70,\n                'ESS',\n                COALESCE(round(summary.ess_percent::numeric, 2)::text || ' %', '\u2014')\n            ),\n            (\n                80,\n                'Core hours',\n                COALESCE(round(summary.core_hours_spent::numeric, 2)::text, '0')\n                    || ' / '\n                    || COALESCE(\n                        round(summary.core_hour_budget::numeric, 2)::text,\n                        '\u2014'\n                    )\n            ),\n            (\n                90,\n                'GPU delivery',\n                COALESCE(\n                    round(summary.gpu_tpp_percent::numeric, 1)::text || ' %',\n                    '\u2014'\n                )\n            ),\n            (\n                200,\n                'Checkpoints',\n                COALESCE(summary.checkpoint_count::text, '0')\n                    || COALESCE(\n                        ' ('\n                            || CASE\n                                WHEN summary.checkpoint_count\n                                    * 13.6 >= 1000\n                                THEN round(\n                                    (\n                                        summary.checkpoint_count\n                                        * 13.6 / 1000\n                                    )::numeric,\n                                    2\n                                )::text || ' GB'\n                                ELSE round(\n                                    (\n                                        summary.checkpoint_count\n                                        * 13.6\n                                    )::numeric,\n                                    1\n                                )::text || ' MB'\n                            END\n                            || ')',\n                        ''\n                    )\n            ),\n            (\n                210,\n                'Incidents',\n                'numerical '\n                    || COALESCE(summary.numerical_errors::text, '0')\n                    || '  crash '\n                    || COALESCE(summary.crashes::text, '0')\n                    || '  reset '\n                    || COALESCE(summary.resets::text, '0')\n                    || '  stall '\n                    || COALESCE(summary.stalls::text, '0')\n            ),\n            (\n                220,\n                'Last update',\n                COALESCE(\n                    to_char(summary.last_update_at, 'YYYY-MM-DD HH24:MI:SS TZ'),\n                    '\u2014'\n                )\n            )\n    ) AS scalar(sort_order, label, value)\n    WHERE summary.run_uuid = '$run'::uuid\n    UNION ALL\n    SELECT\n        100 + gpu.index,\n        'GPU ' || gpu.index::text || ' memory',\n        COALESCE(round(summary.gpu_memory_used_gib::numeric, 1)::text, '\u2014')\n            || ' / '\n            || COALESCE(round(summary.gpu_memory_total_gib::numeric, 1)::text, '\u2014')\n            || ' GiB'\n            || COALESCE(\n                ' ('\n                    || round(\n                        (\n                            100 * summary.gpu_memory_used_gib\n                            / NULLIF(summary.gpu_memory_total_gib, 0)\n                        )::numeric,\n                        1\n                    )::text\n                    || ' %)',\n                ''\n            )\n    FROM observability.current_summary AS summary\n    CROSS JOIN generate_series(\n        0,\n        GREATEST(COALESCE(summary.gpus_per_node, 1), 1) - 1\n    ) AS gpu(index)\n    WHERE summary.run_uuid = '$run'::uuid\n) AS facts\nORDER BY facts.sort_order",
           "refId": "A"
         }
       ],
@@ -453,7 +561,7 @@
         "name": "run",
         "options": [],
         "query": "SELECT\n    title || '  \u00b7  ' || status AS __text,\n    run_uuid::text AS __value\nFROM observability.current_summary\nORDER BY display_order",
-        "refresh": 1,
+        "refresh": 2,
         "regex": "",
         "skipUrlSync": false,
         "sort": 0,
@@ -462,7 +570,7 @@
     ]
   },
   "time": {
-    "from": "now-30d",
+    "from": "now-10m",
     "to": "now"
   },
   "timepicker": {},

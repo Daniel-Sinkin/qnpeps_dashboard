@@ -27,6 +27,12 @@ http://:{$RUN_OBSERVATORY_PROXY_PORT} {
 		reverse_proxy 127.0.0.1:{$RUN_OBSERVATORY_BROKER_PORT}
 	}
 
+	@home path /
+	handle @home {
+		rewrite * /home
+		reverse_proxy 127.0.0.1:{$RUN_OBSERVATORY_BROKER_PORT}
+	}
+
 	@jupyter header X-Forwarded-Prefix *
 	handle @jupyter {
 		reverse_proxy 127.0.0.1:{$RUN_OBSERVATORY_JUPYTER_GRAFANA_PORT}

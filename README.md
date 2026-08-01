@@ -93,9 +93,12 @@ The public route layout is:
 
 | Path | Destination |
 |---|---|
-| `/` | Grafana |
+| `/` | Redirect to the overview dashboard, starting at the data |
+| `/broker/view/{uid}` | Redirect to one dashboard, starting at the data |
+| `/d/*` | Grafana |
 | `/broker/*` | Broker controls and artifact downloads |
 | `/api/v1/events` | Token-authenticated HTTP ingestion |
+| `/broker/api/v1/control/forget-runs` | Control-token reset of the in-memory run list |
 | `/api/v2/experiments/*` | Token-authenticated provider WebSockets |
 | `/healthz` | Broker health |
 
@@ -109,17 +112,45 @@ loopback.
 
 The provisioned `Run observatory` folder contains:
 
-- **Run overview** — energy, moving average, effective sample size, progress,
-  timing, GPU delivery, memory, checkpoints, and incidents;
+- **Run overview** — energy with its moving average, the relative one-iteration
+  energy step, effective sample size, and a summary table carrying progress,
+  timing, latest energy and ESS, core hours, GPU delivery, per-GPU memory,
+  checkpoint count and volume, and incidents;
 - **Run logs** — merged structured events and provider logs with level and
-  component filters;
-- **Run description** — identity, parameters, hardware, software, and
-  dependency versions; and
-- **Run data** — provider commands, catalog items, artifact requests, and
-  cached downloads.
+  component filters.
 
-Every dashboard uses the same fixed-order Experiment selector and a five-second
-refresh interval.
+Both dashboards use the same Experiment selector and a five-second refresh
+interval. The selector re-queries on every refresh, so clearing and restarting
+the runs cannot leave a dashboard holding a run that no longer exists.
+
+The energy step chart is relative rather than absolute, in percent of the
+previous iteration, because the runs converge to different energies and a
+scale-free step stays comparable between them and legible as a run settles.
+
+The summary table reports checkpoint volume from a fixed per-checkpoint size
+(`CHECKPOINT_MEGABYTES` in `grafana/generate_dashboards.py`), because the
+checkpoint stream carries metadata only. Per-GPU memory rows all report the same
+figure: `progress.sample` carries one GPU memory pair, so distinguishing the
+cards would need a new protocol field and a matching view column.
+
+### Default time range
+
+Ranges are relative, never absolute. A dashboard left open on a screen has to
+follow a demo reset, and Grafana only re-evaluates a range that is expressed
+relative to `now`; an absolute start would freeze the window on a cycle whose
+telemetry has since been cleared, leaving the panels empty.
+
+The dashboards default to `now-10m`, which matches the demo cycle. `/` and
+`/broker/view/{uid}` redirect to a dashboard with the window widened to the age
+of the earliest run it can see, so a run older than the floor is still shown
+whole on entry. The earliest run is read from `observability.current_summary`,
+the same view the Experiment selector uses, so the range matches what the panels
+can show even after the telemetry tables are cleared behind a running broker.
+The in-memory store is only the fallback for the non-PostgreSQL backends.
+
+In-dashboard navigation uses canonical `/d/{uid}/{uid}` routes. Grafana's own
+router handles link clicks inside the app, so a path it does not recognise, such
+as a broker redirect, renders its "page not found" instead of leaving the app.
 
 ## Operations
 
@@ -205,6 +236,40 @@ can adjust the demo cadence when needed.
 
 `demo_producer.py` remains the protocol-v2 WebSocket simulator used by the
 automated integration tests.
+
+### Cycled demo
+
+For a screen that should always show a short, legible window rather than a thin
+slice of a multi-hour run:
+
+```sh
+setsid nohup ./deployment/demo_cycle.sh >.runtime/demo-cycle.log 2>&1 &
+```
+
+Every ten minutes it clears the telemetry and starts three fresh runs, so each
+experiment shows one complete trajectory. `DEMO_CYCLE_SECONDS` and
+`DEMO_CYCLE_INTERVAL` adjust the cycle length and sample cadence. The script is
+not supervised; stop it with `kill -TERM -<pid>` to end the loop and its current
+session together.
+
+Each cycle reuses one session name, so the run identities, and therefore the run
+UUIDs the Experiment selector holds, stay stable across a reset. Together with
+the relative time range and the re-querying selector, a dashboard left open
+follows every reset without anyone reloading it.
+
+Clearing happens in two halves, because the broker connects as an append-only
+writer with no delete grant. The database owner truncates
+`observability.journal` and `observability.run_snapshots`, then
+`POST /broker/api/v1/control/forget-runs` releases the matching in-memory
+records so the bounded store does not fill up and start refusing registrations.
+That endpoint requires `OBSERVABILITY_CONTROL_TOKEN` as a Bearer token and
+deliberately ignores the trusted-proxy header the other control routes accept,
+so a visitor on the public URL cannot clear the run list.
+
+The synthetic energy is an exponential decay carrying an Ornstein-Uhlenbeck
+fluctuation, so consecutive samples stay correlated and the spread contracts as
+a run converges. `energy_moving_average` is a real trailing mean over that
+series. See the `ENERGY_*` constants in `public_demo.py`.
 
 ## Tests
 

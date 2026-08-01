@@ -157,8 +157,13 @@ SELECT
         AS core_hours_spent,
     (snapshots.state #>> '{iteration_timing,current_seconds}')::double precision
         AS iteration_seconds,
-    (snapshots.state #>> '{metrics,ess_percent}')::double precision
-        AS ess_percent,
+    -- The sampler keeps effective sample size in its own bounded series, and
+    -- only some producers also repeat it as a metric, so fall back to the most
+    -- recent point rather than reporting nothing.
+    COALESCE(
+        (snapshots.state #>> '{metrics,ess_percent}')::double precision,
+        (snapshots.state #> '{ess,points}' -> -1 ->> 'value')::double precision
+    ) AS ess_percent,
     (snapshots.state #>> '{metrics,gpu_tpp_percent}')::double precision
         AS gpu_tpp_percent,
     (snapshots.state #>> '{metrics,gpu_memory_used_gib}')::double precision
@@ -174,7 +179,11 @@ SELECT
     (snapshots.state #>> '{incidents,crash}')::bigint AS crashes,
     (snapshots.state #>> '{incidents,reset}')::bigint AS resets,
     (snapshots.state #>> '{incidents,stall}')::bigint AS stalls,
-    snapshots.updated_at
+    snapshots.updated_at,
+    -- Appended, because CREATE OR REPLACE VIEW may only add columns at the end.
+    (snapshots.state #> '{energy,points}' -> -1 ->> 'value')::double precision
+        AS energy,
+    (snapshots.state #>> '{hardware,gpus_per_node}')::bigint AS gpus_per_node
 FROM observability.run_snapshots AS snapshots;
 
 CREATE OR REPLACE VIEW observability.run_detail_rows AS
